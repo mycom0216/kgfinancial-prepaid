@@ -7,6 +7,7 @@ const cardSelect = byId('card');
 const transaction = byId('transaction');
 let cards = [];
 let history = [];
+let historyEmptyMessage = '표시할 거래가 없습니다.';
 let administrator = false;
 let historyRequest = 0;
 let busy = false;
@@ -85,13 +86,41 @@ function renderRows(id, rows, columns, empty) {
   }
 }
 
-function renderHistory() {
+function filteredHistory() {
   const kind = byId('filter').value;
   const rows = history.filter((item) => !kind || item.kind === kind);
   if (byId('sort').value === 'oldest') rows.reverse();
-  renderRows('history-rows', rows.map((item) => [
+  return rows;
+}
+
+function renderHistory() {
+  renderRows('history-rows', filteredHistory().map((item) => [
     item.kind, money.format(item.amount), date.format(new Date(item.createdAt)),
-  ]), 3, '표시할 거래가 없습니다.');
+  ]), 3, historyEmptyMessage);
+}
+
+function downloadHistory() {
+  const rows = filteredHistory();
+  if (!rows.length) {
+    notice('다운로드할 거래가 없습니다.');
+    return;
+  }
+  const csv = [
+    '거래 유형,금액(원),거래 시각(UTC)',
+    ...rows.map((item) => [
+      '"' + item.kind.replaceAll('"', '""') + '"',
+      item.amount,
+      new Date(item.createdAt).toISOString(),
+    ].join(',')),
+  ].join('\r\n');
+  const url = URL.createObjectURL(new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'card-' + cardSelect.value + '-transactions.csv';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function showCard() {
@@ -102,18 +131,20 @@ async function showCard() {
   transaction.hidden = !selected;
   byId('history').hidden = !selected;
   history = [];
+  historyEmptyMessage = '거래 내역을 불러오는 중입니다.';
   renderHistory();
   if (!selected) return;
   byId('balance').textContent = money.format(selected.balance);
-  renderRows('history-rows', [], 3, '거래 내역을 불러오는 중입니다.');
   try {
     const rows = await request('/api/cards/' + selected.id + '/transactions');
     if (generation !== historyRequest) return;
     history = rows;
+    historyEmptyMessage = '표시할 거래가 없습니다.';
     renderHistory();
   } catch (error) {
     if (generation !== historyRequest) return;
-    renderRows('history-rows', [], 3, '거래 내역을 불러오지 못했습니다.');
+    historyEmptyMessage = '거래 내역을 불러오지 못했습니다.';
+    renderHistory();
     throw error;
   }
 }
@@ -137,6 +168,8 @@ async function loadAdmin() {
 
 function showGuest() {
   historyRequest++;
+  history = [];
+  cards = [];
   pendingTransaction = undefined;
   for (const id of ['wallet', 'session', 'admin']) byId(id).hidden = true;
   for (const id of ['history-rows', 'admin-cards', 'admin-logs', 'card']) byId(id).replaceChildren();
@@ -215,6 +248,7 @@ byId('issue').addEventListener('click', () => run(async () => {
 cardSelect.addEventListener('change', () => run(showCard));
 byId('filter').addEventListener('change', renderHistory);
 byId('sort').addEventListener('change', renderHistory);
+byId('history-download').addEventListener('click', downloadHistory);
 byId('admin-refresh').addEventListener('click', () => run(loadAdmin));
 
 transaction.addEventListener('submit', (event) => {
