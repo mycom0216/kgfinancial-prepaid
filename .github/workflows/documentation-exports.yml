@@ -1,0 +1,180 @@
+name: Documentation exports
+on:
+  push:
+    branches: [main, chatting]
+    paths:
+      - 'docs/*.md'
+      - '.github/workflows/documentation-exports.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install rendering tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y pandoc libreoffice-writer libreoffice-impress poppler-utils fonts-noto-cjk
+          pip install python-docx python-pptx
+          export PUPPETEER_SKIP_DOWNLOAD=true
+          npm install --prefix "$RUNNER_TEMP/doc-tools" @mermaid-js/mermaid-cli@11 playwright@1.56.1
+          "$RUNNER_TEMP/doc-tools/node_modules/.bin/playwright" install --with-deps chromium
+          export BROWSER_PATH="$(node -e "console.log(require(process.env.RUNNER_TEMP+'/doc-tools/node_modules/playwright').chromium.executablePath())")"
+          python -c 'import json,os; json.dump({"executablePath":os.environ["BROWSER_PATH"],"args":["--no-sandbox"]},open(os.environ["RUNNER_TEMP"]+"/puppeteer.json","w"))'
+          echo "MMD_CLI=$RUNNER_TEMP/doc-tools/node_modules/.bin/mmdc" >> "$GITHUB_ENV"
+          echo "PUPPETEER_CONFIG=$RUNNER_TEMP/puppeteer.json" >> "$GITHUB_ENV"
+      - name: Export missing documents and render PDF previews
+        run: |
+          python - <<'PY'
+          import os, re, subprocess, tempfile, shutil, json
+          from pathlib import Path
+          from zipfile import ZipFile
+          from docx import Document
+          from docx.oxml.ns import qn
+          from pptx import Presentation
+          from pptx.util import Inches, Pt
+          from pptx.dml.color import RGBColor
+          
+          docs=Path("docs").resolve()
+          out=docs/"generated"
+          out.mkdir(exist_ok=True)
+          qa=Path("document-qa").resolve()
+          qa.mkdir(exist_ok=True)
+          keys=("요구사항분석서","요구사항명세서","데이터정의서","순서도","포트폴리오","API-UI-설계서")
+          sources=sorted(p for p in docs.glob("*.md") if any(k in p.stem for k in keys))
+          assert sources, "No documentation source"
+          def run(*args):
+              subprocess.run([str(x) for x in args],check=True)
+          def normalize_mermaid(s):
+              if s.lstrip().startswith("erDiagram"):
+                  s=re.sub(r"(?m)^(\s*[A-Za-z_][A-Za-z_0-9]*\s*\{)[ \t]+([^\n]+)",r"\1\n    \2",s)
+                  s=re.sub(r"(?m)^([ \t]+\S[^\n]*?)[ \t]+\}[ \t]*$",r"\1\n}",s)
+              elif s.lstrip().startswith(("flowchart","graph")):
+                  s=re.sub(r'\b([A-Za-z][A-Za-z0-9_]*)\[([^"\]\n]+)\]',lambda m: m[1]+'["'+m[2]+'"]',s)
+                  s=re.sub(r'\b([A-Za-z][A-Za-z0-9_]*)\{([^"}\n]+)\}',lambda m: m[1]+'{"'+m[2]+'"}',s)
+              return s
+          def apply_font(path):
+              doc=Document(path)
+              for style in doc.styles:
+                  if style.type in (1,2):
+                      style.font.name="Noto Sans CJK KR"
+                      if style.element.rPr is not None:
+                          fonts=style.element.rPr.rFonts
+                          if fonts is not None: fonts.set(qn("w:eastAsia"),"Noto Sans CJK KR")
+              doc.save(path)
+          def check_pdf(pdf):
+              assert pdf.is_file() and pdf.stat().st_size>1000, str(pdf)
+              run("pdfinfo",pdf)
+              run("pdftoppm","-f","1","-l","1","-r","80","-png",pdf,qa/pdf.stem)
+          def slide_text(source):
+              text=source.read_text(encoding="utf-8")
+              text=re.sub(r"(?s)\x60{3}.*?\x60{3}","",text)
+              chunks=[]
+              for line in text.splitlines():
+                  line=line.strip()
+                  if not line or line.startswith(("#","![","---",">")): continue
+                  if line.startswith("|"):
+                      if re.fullmatch(r"[|:\- ]+",line): continue
+                      cells=[x.strip() for x in line.strip("|").split("|")]
+                      if len(cells)<2 or cells[0] in ("ID","항목","역할","테이블","이해관계자","메서드"): continue
+                      line=" — ".join(cells[:2])
+                  line=re.sub(r"\[([^\]]+)\]\([^)]+\)",r"\1",line)
+                  line=line.replace("**","").replace("\x60","").lstrip("- ")
+                  if len(line)>12: chunks.append(line)
+              return chunks
+          def make_deck(portfolio):
+              prs=Presentation()
+              prs.slide_width=Inches(13.333); prs.slide_height=Inches(7.5)
+              repo=os.environ["GITHUB_REPOSITORY"].split("/")[-1]
+              def add(title, lines):
+                  slide=prs.slides.add_slide(prs.slide_layouts[6])
+                  slide.background.fill.solid(); slide.background.fill.fore_color.rgb=RGBColor.from_string("F7F8FC")
+                  bar=slide.shapes.add_textbox(Inches(.65),Inches(.35),Inches(12),Inches(.45))
+                  p=bar.text_frame.paragraphs[0]; p.text=repo+"  /  PROJECT PORTFOLIO"; p.font.name="Noto Sans CJK KR"; p.font.size=Pt(14); p.font.color.rgb=RGBColor.from_string("3566A8")
+                  box=slide.shapes.add_textbox(Inches(.65),Inches(1),Inches(12),Inches(.9)); p=box.text_frame.paragraphs[0]; p.text=title; p.font.name="Noto Sans CJK KR"; p.font.size=Pt(34); p.font.bold=True; p.font.color.rgb=RGBColor.from_string("162638")
+                  body=slide.shapes.add_textbox(Inches(.8),Inches(2.05),Inches(11.7),Inches(4.7)); tf=body.text_frame; tf.word_wrap=True
+                  for i,line in enumerate(lines[:4]):
+                      p=tf.paragraphs[0] if i==0 else tf.add_paragraph()
+                      p.text=line[:180]+("…" if len(line)>180 else ""); p.font.name="Noto Sans CJK KR"; p.font.size=Pt(21); p.font.color.rgb=RGBColor.from_string("253449"); p.space_after=Pt(18)
+              add(repo,["요구사항 · 데이터 모델 · 주요 기능 · 검증 및 한계","저장소의 기존 문서 기반 자동 생성본","실행/테스트 성과는 원본 CI와 결과 문서에서 확인"])
+              for key in ("요구사항분석서","요구사항명세서","데이터정의서","포트폴리오"):
+                  src=next((p for p in sources if key in p.stem),None)
+                  if src:
+                      lines=slide_text(src)
+                      add(key,lines or ["상세 내용: "+src.name])
+              add("검증 및 한계",["출처: "+portfolio.name,"새로운 테스트 성공이나 실제 서비스 배포를 이 자료만으로 주장하지 않는다.","소스 변경 후 원본 문서와 CI 결과를 다시 확인한다."])
+              path=out/"포트폴리오-발표자료.pptx"
+              prs.save(path)
+              with ZipFile(path) as z: assert z.testzip() is None
+              run("libreoffice","-env:UserInstallation=file:///tmp/docs-lo","--headless","--convert-to","pdf","--outdir",out,path)
+              check_pdf(path.with_suffix(".pdf"))
+          with tempfile.TemporaryDirectory() as temp:
+              work=Path(temp)
+              for src in sources:
+                  need_docx=not src.with_suffix(".docx").exists()
+                  need_pdf=not src.with_suffix(".pdf").exists()
+                  if not (need_docx or need_pdf): continue
+                  md=src.read_text(encoding="utf-8")
+                  i=[0]
+                  def diagram(match):
+                      i[0]+=1
+                      base=src.stem+"-diagram-"+str(i[0])
+                      mmd=work/(base+".mmd")
+                      png=out/(base+".png")
+                      mmd.write_text(normalize_mermaid(match.group(1)),encoding="utf-8")
+                      run(os.environ["MMD_CLI"],"-p",os.environ["PUPPETEER_CONFIG"],"-i",mmd,"-o",png,"-b","white","-s","1.5")
+                      return "\n![Diagram "+str(i[0])+"]("+str(png)+"){width=95%}\n"
+                  md=re.sub(r"(?ms)^\s*\x60{3}mermaid[ \t]*\n(.*?)^\s*\x60{3}[ \t]*$",diagram,md)
+                  prepared=work/(src.stem+".md")
+                  prepared.write_text(md,encoding="utf-8")
+                  docx=(out if need_docx else work)/(src.stem+".docx")
+                  run("pandoc",prepared,"--from=markdown","--resource-path="+str(docs)+":.","--output",docx)
+                  apply_font(docx)
+                  with ZipFile(docx) as z: assert z.testzip() is None
+                  if need_pdf:
+                      run("libreoffice","-env:UserInstallation=file:///tmp/docs-lo","--headless","--convert-to","pdf","--outdir",out,docx)
+                      check_pdf(out/(src.stem+".pdf"))
+              portfolio=next((p for p in sources if "포트폴리오" in p.stem),None)
+              has_pptx=any("포트폴리오" in p.stem or "발표자료" in p.stem for p in docs.rglob("*.pptx") if out not in p.parents)
+              if portfolio and not has_pptx: make_deck(portfolio)
+          print("Generated:",[p.name for p in out.iterdir()])
+          
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: documentation-exports
+          path: docs/generated/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: document-qa-previews
+          path: document-qa/
+  publish:
+    if: github.ref_name == github.event.repository.default_branch
+    needs: render
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: documentation-exports
+          path: docs/generated/
+      - name: Commit verified binary exports without force
+        run: |
+          git add -f docs/generated/
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'docs: publish generated PDF DOCX PPTX and diagrams'
+          git push origin "HEAD:$GITHUB_REF_NAME"
