@@ -135,6 +135,7 @@ class InicisPaymentController {
 
         String status = approvalTransactions.execute(transaction -> {
             PaymentOrder order = lockedOrder(oid);
+            // 브라우저 리턴 폼의 주문과 금액을 서버에 미리 기록한 주문과 맞춰 본다. 결제 화면만으로는 잔액을 충전하지 않는다.
             if (!Long.toString(order.getAmount()).equals(amount)) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "주문 금액이 일치하지 않아요.");
             }
@@ -144,6 +145,7 @@ class InicisPaymentController {
             }
             return order.getStatus();
         });
+        // READY에서 승인 처리권을 획득한 요청만 결제사 승인으로 간다. 이후 콜백은 기존 상태에 해당하는 화면을 받는다.
         if (!"SEND_APPROVAL".equals(status)) return resultPage("PAID".equals(status), oid);
 
         // 승인 요청 전에 처리 중 상태를 커밋합니다. 재시작이나 중복 콜백에서 자동으로 재승인하지 않습니다.
@@ -155,6 +157,7 @@ class InicisPaymentController {
             // 저장에 실패해도 승인 시도 상태는 별도 트랜잭션에 남습니다.
             approvalTransactions.executeWithoutResult(transaction -> {
                 PaymentOrder order = lockedOrder(oid);
+                // 전송 실패와 결제사 거절은 같지 않다. 결과가 확실하지 않으면 미확정으로 남겨 중복 승인·충전으로 이어지지 않게 한다.
                 if ("APPROVING".equals(order.getStatus())) markApprovalUnknown(order);
             });
             return resultPage(false, oid);

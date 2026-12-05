@@ -24,6 +24,7 @@ class RequestError extends Error {
   }
 }
 
+// 여러 화면 동작이 응답 변환과 오류 처리를 공유한다. 각 폼은 성공한 뒤 어느 화면을 갱신할지만 결정한다.
 async function request(path, options = {}) {
   const headers = new Headers(options.headers);
   headers.set('Accept', 'application/json');

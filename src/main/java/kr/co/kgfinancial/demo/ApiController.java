@@ -138,6 +138,7 @@ class ApiController {
         DemoCard card = requireOwner(cards.findOwnedByIdForUpdate(id, user.getId()).orElse(null), user.getId());
         String safeKey = hashKey(key);
         DemoTransaction previous = transactions.findByUserIdAndIdempotencyKey(user.getId(), safeKey).orElse(null);
+        // 요청 키를 재사용했다면 카드·유형·금액까지 모두 일치해야 같은 요청으로 처리한다.
         if (previous != null) {
             // 같은 키로 다른 행동이나 금액을 보내면 헷갈리지 않게 거절해요.
             if (!previous.getCardId().equals(id) || !previous.getKind().equals(kind) || previous.getAmount() != amount) {
@@ -146,6 +147,7 @@ class ApiController {
             return new CardView(card.getId(), card.getBalance());
         }
         // 연습 결제는 가진 돈보다 많이 쓸 수 없어요.
+        // 사용 요청은 잔액이 부족하면 거래 기록을 남기기 전에 끝낸다. 충전과 사용은 반대 방향으로 잔액을 바꾼다.
         if (!topUp && card.getBalance() < amount) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "카드에 연습용 잔액이 부족해요.");
         }
@@ -164,6 +166,7 @@ class ApiController {
     }
 
     private DemoCard requireOwner(DemoCard card, Long userId) {
+        // 카드가 없거나 남의 카드인 경우 같은 오류를 준다. 임의 ID로 타인 카드의 존재를 알아내지 못하게 한다.
         if (card == null || !card.getOwnerId().equals(userId)) {
             // 다른 사람 카드가 있는지 여부도 숨기도록 같은 안내를 보여 줘요.
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "카드를 찾지 못했어요.");
