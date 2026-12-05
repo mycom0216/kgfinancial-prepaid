@@ -24,7 +24,9 @@ interface CardRepository extends JpaRepository<DemoCard, Long> {
     List<DemoCard> findByOwnerIdOrderByIdDesc(Long ownerId);
 }
 interface TransactionRepository extends JpaRepository<DemoTransaction, Long> {
+    // 요청 키는 사용자와 함께 비교한다. 서로 다른 사용자가 같은 키 문자열을 보내도 별개의 요청이다.
     Optional<DemoTransaction> findByUserIdAndIdempotencyKey(Long userId, String key);
+    // 생성 시각이 같은 두 행도 ID를 두 번째 기준으로 두면 최신순 결과가 일정하다.
     List<DemoTransaction> findByCardIdOrderByCreatedAtDescIdDesc(Long cardId);
 }
 interface AuditRepository extends JpaRepository<AuditLog, Long> {
