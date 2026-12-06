@@ -217,6 +217,8 @@ class InicisPaymentController {
         return false;
     }
 
+    // 타임아웃으로 승인 응답을 못 받았다고 해서 결제사가 승인하지 않았다고 단정할 수 없습니다.
+    // 미확정 상태와 실패 상태를 나누는 이유는 새 승인 시도로 같은 주문이 또 청구되는 것을 피하기 위해서입니다.
     private void markApprovalUnknown(PaymentOrder order) {
         order.markUnknown();
         audits.save(new AuditLog("inicis", "결제 승인 확인 필요", "order:" + order.getOrderId()));
